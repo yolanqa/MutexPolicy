@@ -1,0 +1,9 @@
+# binare compilate
+*.o
+tests/t[0-9][0-9]_*
+!tests/*.c
+daemon/mtxd
+# imagini pentru QEMU
+rootfs/
+*.cpio.gz
+bzImage
