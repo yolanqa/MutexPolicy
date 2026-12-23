@@ -42,7 +42,8 @@ If the daemon dies, the kernel falls back to FIFO until a new daemon starts.
 
 Why a daemon? It is slower than a normal mutex (futex), but the policy can be changed at runtime, can use information the kernel does not have, and a bug in it crashes only the daemon, not the kernel.
 
-Structure
+### Structure
+```
 mutexpolicy/
 ├── kernel-patch/        diff against a clean Linux tree (new syscalls, kernel/mtx/)
 ├── include/mtx.h        structures shared between kernel and userspace
@@ -51,7 +52,9 @@ mutexpolicy/
 ├── tests/               one program per scenario + stress test
 ├── scripts/             build kernel, build rootfs, run QEMU, run tests
 └── Makefile
-Running
+```
+
+### Running
 
 The kernel runs inside QEMU.
 
