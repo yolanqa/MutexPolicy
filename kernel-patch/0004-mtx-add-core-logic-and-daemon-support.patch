@@ -1,0 +1,200 @@
+From 7cc69b7d53e06ebd6203994d35a80a2ed9ac160f Mon Sep 17 00:00:00 2001
+From: Yolanda-Gabriela Stefanescu <yolanda.stefanescu@yahoo.com>
+Date: Tue, 29 Dec 2026 22:01:58 +0200
+Subject: [PATCH 4/4] mtx: add core logic and daemon support
+
+---
+ kernel/mtx/mtx_core.c     | 53 ++++++++++++++++++++++--
+ kernel/mtx/mtx_daemon.c   | 86 +++++++++++++++++++++++++++++++++++++++
+ kernel/mtx/mtx_internal.h |  2 +-
+ 3 files changed, 136 insertions(+), 5 deletions(-)
+
+diff --git a/kernel/mtx/mtx_core.c b/kernel/mtx/mtx_core.c
+index 61a15862f..e3e6b3c5b 100644
+--- a/kernel/mtx/mtx_core.c
++++ b/kernel/mtx/mtx_core.c
+@@ -86,7 +86,7 @@ static void mtx_release_locked(struct kmutex *m){
+ 		atomic_inc(&mtx_pending_count);
+ 		wake_up_interruptible(&mtx_daemon_wq);
+ 	}else{
+-		mtx_grant_locked(m, list_first_entry(&m->waiters, struct mtx_waiter, node);
++		mtx_grant_locked(m, list_first_entry(&m->waiters, struct mtx_waiter, node));
+ 	}
+ }
+ 
+@@ -107,7 +107,7 @@ long mtx_do_lock(struct kmutex *m){
+ 		return -EPERM;
+ 	}
+ 	
+-	if(m->state == Mtx_FREE && list_empty(&m->waiters)){
++	if(m->state == MTX_FREE && list_empty(&m->waiters)){
+ 		m->owner = current;
+ 		m->state = MTX_HELD;
+ 		spin_unlock(&m->lock);
+@@ -145,7 +145,7 @@ long mtx_do_lock(struct kmutex *m){
+ 
+ 		spin_unlock(&m->lock);
+ 		schedule();
+-		spin_lock();
++		spin_lock(&m->lock);
+ 	}
+ 	__set_current_state(TASK_RUNNING);
+ 	spin_unlock(&m->lock);
+@@ -153,4 +153,49 @@ long mtx_do_lock(struct kmutex *m){
+ }
+ 
+ 
+-/*unlock wip*/
++
++long mtx_do_unlock(struct kmutex *m){
++	spin_lock(&m->lock);
++
++	if (m->owner != current) {
++		spin_unlock(&m->lock);
++		return -EPERM;
++	}
++
++	mtx_release_locked(m);
++	spin_unlock(&m->lock);
++	
++	return 0;}
++
++
++
++long mtx_do_grant(int id, u64 ticket){
++	struct kmutex *m;
++	struct mtx_waiter *w;
++	long ret = -EINVAL;
++
++	mutex_lock(&mtx_table_lock);
++
++	list_for_each_entry(m, &mtx_all, global_node) {
++		if(m->id != id)
++			continue;
++
++		spin_lock(&m->lock);
++
++		if (m->state == MTX_PENDING_GRANT) {
++			list_for_each_entry(w, &m->waiters, node) {
++				if (w->ticket == ticket) {
++
++					mtx_grant_locked(m, w);
++					atomic_dec(&mtx_pending_count);
++					ret = 0;
++					break;
++				}
++			}
++		}
++		spin_unlock(&m->lock);
++		break;
++	}
++	mutex_unlock(&mtx_table_lock);
++	return ret;
++}
+diff --git a/kernel/mtx/mtx_daemon.c b/kernel/mtx/mtx_daemon.c
+index e69de29bb..b14d3ebb9 100644
+--- a/kernel/mtx/mtx_daemon.c
++++ b/kernel/mtx/mtx_daemon.c
+@@ -0,0 +1,86 @@
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++#include <linux/errno.h>
++#include <linux/sched.h>
++#include <linux/timekeeping.h>
++#include "mtx_internal.h"
++#include <linux/pid.h>
++
++
++static DEFINE_SPINLOCK(mtx_daemon_reg_lock); /*protects the registration*/
++/*the first caller becomes the daemon anyone else gets -EBUSY*/
++
++
++static long mtx_check_daemon(void){
++	long ret = 0;
++	spin_lock(&mtx_daemon_reg_lock);
++	if (!mtx_daemon)
++		WRITE_ONCE(mtx_daemon, current);
++	else if (mtx_daemon != current)
++		ret = -EBUSY;
++	spin_unlock(&mtx_daemon_reg_lock);
++	return ret;
++}
++
++
++
++long mtx_do_list(struct mtx_info __user *ubuf, unsigned int max){
++	struct mtx_info *buf;
++	struct kmutex *m;
++	struct mtx_waiter *w;
++	u64 now;
++	long n = 0, ret;
++
++	ret = mtx_check_daemon();
++
++	if (ret)
++		return ret;
++
++/*sleep while there is nothing to decide mtx_release_locked - wake up*/
++
++	if (wait_event_interruptible(mtx_daemon_wq, atomic_read(&mtx_pending_count) > 0))
++		return -EINTR;
++
++	buf = kcalloc(max, sizeof(*buf), GFP_KERNEL);
++
++	if (!buf)
++		return -ENOMEM;
++
++	now = ktime_get_ns();
++	mutex_lock(&mtx_table_lock);
++	list_for_each_entry(m, &mtx_all, global_node) {
++	
++		if (n >= max)
++			break;
++
++		spin_lock(&m->lock);
++
++		if (m->state == MTX_PENDING_GRANT) {
++			struct mtx_info *mi = &buf[n];
++			mi->id = m->id;
++
++			list_for_each_entry(w, &m->waiters, node) {
++				struct mtx_waiter_info *wi;
++				if (mi->nr_waiters >= MTX_MAX_WAITERS)
++					break;
++				wi = &mi->waiters[mi->nr_waiters++];
++				wi->ticket = w->ticket;
++				wi->pid = task_pid_nr(w->task);
++				wi->nice = task_nice(w->task);
++				wi->wait_ns = now - w->in_time;
++			}
++
++			n++;
++		}
++
++		spin_unlock(&m->lock);
++	}
++
++	mutex_unlock(&mtx_table_lock);
++
++	if (copy_to_user(ubuf, buf, n * sizeof(*buf)))
++		n = -EFAULT;
++
++	kfree(buf);
++	return n;
++}
+diff --git a/kernel/mtx/mtx_internal.h b/kernel/mtx/mtx_internal.h
+index 4f2d564d1..8383d96ec 100644
+--- a/kernel/mtx/mtx_internal.h
++++ b/kernel/mtx/mtx_internal.h
+@@ -8,7 +8,7 @@
+ #include <linux/sched.h>
+ #include <linux/wait.h>
+ #include <linux/atomic.h>
+-
++#include <uapi/linux/mtx.h>
+ 
+ #define MTX_MAX_FD 16 /*how many mtexes one process can have open*/
+ 
+-- 
+2.53.0
+

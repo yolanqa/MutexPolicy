@@ -8,7 +8,7 @@
 #include <linux/sched.h>
 #include <linux/wait.h>
 #include <linux/atomic.h>
-
+#include <uapi/linux/mtx.h>
 
 #define MTX_MAX_FD 16 /*how many mtexes one process can have open*/
 

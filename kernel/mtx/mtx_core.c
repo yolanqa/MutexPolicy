@@ -86,7 +86,7 @@ static void mtx_release_locked(struct kmutex *m){
 		atomic_inc(&mtx_pending_count);
 		wake_up_interruptible(&mtx_daemon_wq);
 	}else{
-		mtx_grant_locked(m, list_first_entry(&m->waiters, struct mtx_waiter, node);
+		mtx_grant_locked(m, list_first_entry(&m->waiters, struct mtx_waiter, node));
 	}
 }
 
@@ -107,7 +107,7 @@ long mtx_do_lock(struct kmutex *m){
 		return -EPERM;
 	}
 	
-	if(m->state == Mtx_FREE && list_empty(&m->waiters)){
+	if(m->state == MTX_FREE && list_empty(&m->waiters)){
 		m->owner = current;
 		m->state = MTX_HELD;
 		spin_unlock(&m->lock);
@@ -145,7 +145,7 @@ long mtx_do_lock(struct kmutex *m){
 
 		spin_unlock(&m->lock);
 		schedule();
-		spin_lock();
+		spin_lock(&m->lock);
 	}
 	__set_current_state(TASK_RUNNING);
 	spin_unlock(&m->lock);
@@ -153,4 +153,49 @@ long mtx_do_lock(struct kmutex *m){
 }
 
 
-/*unlock wip*/
+
+long mtx_do_unlock(struct kmutex *m){
+	spin_lock(&m->lock);
+
+	if (m->owner != current) {
+		spin_unlock(&m->lock);
+		return -EPERM;
+	}
+
+	mtx_release_locked(m);
+	spin_unlock(&m->lock);
+	
+	return 0;}
+
+
+
+long mtx_do_grant(int id, u64 ticket){
+	struct kmutex *m;
+	struct mtx_waiter *w;
+	long ret = -EINVAL;
+
+	mutex_lock(&mtx_table_lock);
+
+	list_for_each_entry(m, &mtx_all, global_node) {
+		if(m->id != id)
+			continue;
+
+		spin_lock(&m->lock);
+
+		if (m->state == MTX_PENDING_GRANT) {
+			list_for_each_entry(w, &m->waiters, node) {
+				if (w->ticket == ticket) {
+
+					mtx_grant_locked(m, w);
+					atomic_dec(&mtx_pending_count);
+					ret = 0;
+					break;
+				}
+			}
+		}
+		spin_unlock(&m->lock);
+		break;
+	}
+	mutex_unlock(&mtx_table_lock);
+	return ret;
+}
