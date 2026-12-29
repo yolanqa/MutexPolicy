@@ -1,0 +1,213 @@
+From 0cd798ad9c381509b9e82bc59e418aa4c94ca05a Mon Sep 17 00:00:00 2001
+From: Yolanda-Gabriela Stefanescu <yolanda.stefanescu@yahoo.com>
+Date: Wed, 30 Dec 2026 01:03:25 +0200
+Subject: [PATCH 5/5] mtx: all syscalls, task_struct field, fork reset
+
+---
+ arch/x86/entry/syscalls/syscall_64.tbl |  7 +-
+ include/linux/sched.h                  |  3 +-
+ include/linux/syscalls.h               |  7 ++
+ kernel/fork.c                          |  1 +
+ kernel/mtx/mtx_fd.c                    |  4 +-
+ kernel/mtx/mtx_syscalls.c              | 91 +++++++++++++++++++++++++-
+ 6 files changed, 108 insertions(+), 5 deletions(-)
+
+diff --git a/arch/x86/entry/syscalls/syscall_64.tbl b/arch/x86/entry/syscalls/syscall_64.tbl
+index 6a8e8f3cd..8dc1faf1c 100644
+--- a/arch/x86/entry/syscalls/syscall_64.tbl
++++ b/arch/x86/entry/syscalls/syscall_64.tbl
+@@ -395,7 +395,12 @@
+ 468	common	file_getattr		sys_file_getattr
+ 469	common	file_setattr		sys_file_setattr
+ 470	common	mtx_hello		sys_mtx_hello
+-
++471	common  mtxopen			sys_mtxopen
++472	common  mtxclose		sys_mtxclose
++473	common  mtxlock			sys_mtxlock
++474	common  mtxunlock		sys_mtxunlock
++475	common  mtxlist			sys_mtxlist
++476	common  mtxgrant		sys_mtxgrant
+ #
+ # Due to a historical design error, certain syscalls are numbered differently
+ # in x32 as compared to native x86_64.  These syscalls have numbers 512-547.
+diff --git a/include/linux/sched.h b/include/linux/sched.h
+index d3e1262da..8ae8c1586 100644
+--- a/include/linux/sched.h
++++ b/include/linux/sched.h
+@@ -87,6 +87,7 @@ struct task_delay_info;
+ struct task_group;
+ struct task_struct;
+ struct user_event_mm;
++struct mtx_files;
+ 
+ #include <linux/sched/ext.h>
+ 
+@@ -1670,7 +1671,7 @@ struct task_struct {
+ #ifdef CONFIG_UNWIND_USER
+ 	struct unwind_task_info		unwind_info;
+ #endif
+-
++	struct mtx_files                *mtx_files; 
+ 	/* CPU-specific state of this task: */
+ 	struct thread_struct		thread;
+ 
+diff --git a/include/linux/syscalls.h b/include/linux/syscalls.h
+index da3f78bcc..69e7717f0 100644
+--- a/include/linux/syscalls.h
++++ b/include/linux/syscalls.h
+@@ -727,6 +727,13 @@ asmlinkage long sys_adjtimex(struct __kernel_timex __user *txc_p);
+ asmlinkage long sys_adjtimex_time32(struct old_timex32 __user *txc_p);
+ asmlinkage long sys_getpid(void);
+ asmlinkage long sys_mtx_hello(void);
++struct mtx_info;
++asmlinkage long sys_mtxopen(const char __user *name);
++asmlinkage long sys_mtxclose(int md);
++asmlinkage long sys_mtxlock(int md);
++asmlinkage long sys_mtxunlock(int md);
++asmlinkage long sys_mtxlist(struct mtx_info __user *buf, unsigned int max);
++asmlinkage long sys_mtxgrant(int id, u64 ticket);
+ asmlinkage long sys_getppid(void);
+ asmlinkage long sys_getuid(void);
+ asmlinkage long sys_geteuid(void);
+diff --git a/kernel/fork.c b/kernel/fork.c
+index 217f6b561..42aa218a1 100644
+--- a/kernel/fork.c
++++ b/kernel/fork.c
+@@ -2014,6 +2014,7 @@ __latent_entropy struct task_struct *copy_process(
+ 	p = dup_task_struct(current, node);
+ 	if (!p)
+ 		goto fork_out;
++	p->mtx_files = NULL; 
+ 	p->flags &= ~PF_KTHREAD;
+ 	if (args->kthread)
+ 		p->flags |= PF_KTHREAD;
+diff --git a/kernel/mtx/mtx_fd.c b/kernel/mtx/mtx_fd.c
+index fc6168871..0e520b451 100644
+--- a/kernel/mtx/mtx_fd.c
++++ b/kernel/mtx/mtx_fd.c
+@@ -12,7 +12,7 @@ int mtx_fd_alloc(struct task_struct *t, struct kmutex *m){
+ 	}
+ 
+ 
+-	for(md = 0; md<MTX_MAX_FD, md++){
++	for(md = 0; md<MTX_MAX_FD; md++){
+ 		if(!t->mtx_files->slots[md]){
+ 			t->mtx_files->slots[md] = m;
+ 			return md;
+@@ -34,6 +34,6 @@ struct kmutex *mtx_fd_get(struct task_struct *t, int md){
+ struct kmutex *mtx_fd_release(struct task_struct *t, int md){
+ 	struct kmutex *m = mtx_fd_get(t, md);
+ 	if(m)
+-		t->mtx_files_slots[md] = NULL;
++		t->mtx_files->slots[md] = NULL;
+ 	return m;
+ }
+diff --git a/kernel/mtx/mtx_syscalls.c b/kernel/mtx/mtx_syscalls.c
+index c4027b9fc..069b744a6 100644
+--- a/kernel/mtx/mtx_syscalls.c
++++ b/kernel/mtx/mtx_syscalls.c
+@@ -6,7 +6,9 @@
+ #include <linux/syscalls.h>
+ #include <linux/printk.h>
+ #include <linux/sched.h>
+-
++#include <linux/errno.h>
++#include <linux/uaccess.h>
++#include "mtx_internal.h"
+ /*
+  * SYSCALL_DEFINE0 creates a syscall with 0 arguments.
+  * "current" is the process that made the call.
+@@ -17,3 +19,90 @@ SYSCALL_DEFINE0(mtx_hello)
+ 	pr_info("mtx: hello from pid %d\n", current->pid);
+ 	return 42;
+ }
++
++
++
++/*open (or create) the mutex called uname returns a descriptor md*/
++SYSCALL_DEFINE1(mtxopen, const char __user *, uname){
++	char name[MTX_NAME_LEN];
++	struct kmutex *m;
++	long len;
++	int md;
++
++	len = strncpy_from_user(name, uname, MTX_NAME_LEN);
++	if (len < 0)
++		return -EFAULT; /* bad pointer from userspace */
++
++	if (len == 0)
++		return -EINVAL; /* empty name */
++
++	if (len == MTX_NAME_LEN)
++		return -ENAMETOOLONG; /* no room for the final '\0' */
++
++	m = mtx_find_or_create(name);
++
++	if (!m)
++		return -ENOMEM;
++
++	md = mtx_fd_alloc(current, m);
++	
++	if (md < 0)
++		mtx_put(m); /* no free slot: give the reference back */
++	
++	return md;
++}
++
++
++
++/*close descriptor md releases the mutex first if we hold it*/
++SYSCALL_DEFINE1(mtxclose, int, md){
++	struct kmutex *m = mtx_fd_get(current, md);
++
++	if (!m)
++		return -EBADF;
++	
++	mtx_do_unlock(m); /* -EPERM if we did not hold it: that is fine here */
++	mtx_fd_release(current, md);
++	mtx_put(m);
++	return 0;
++}
++
++
++
++SYSCALL_DEFINE1(mtxlock, int, md){
++	struct kmutex *m = mtx_fd_get(current, md);
++
++	if (!m)
++		return -EBADF;
++
++	return mtx_do_lock(m);
++}
++
++
++SYSCALL_DEFINE1(mtxunlock, int, md){
++	struct kmutex *m = mtx_fd_get(current, md);
++
++	if (!m)
++		return -EBADF;
++
++	return mtx_do_unlock(m);
++}
++
++
++/* Daemon only: wait for a decision, get the waiting queues. */
++SYSCALL_DEFINE2(mtxlist, struct mtx_info __user *, ubuf, unsigned int, max){
++	if (max == 0 || max > MTX_MAX_LIST)
++		return -EINVAL;
++
++	return mtx_do_list(ubuf, max);
++}
++
++
++/* Daemon only: give mutex id to the waiter with this ticket. */
++SYSCALL_DEFINE2(mtxgrant, int, id, u64, ticket){
++	
++	if (current != READ_ONCE(mtx_daemon))
++		return -EPERM;
++
++	return mtx_do_grant(id, ticket);
++}
+-- 
+2.53.0
+

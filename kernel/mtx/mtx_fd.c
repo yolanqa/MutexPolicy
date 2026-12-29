@@ -12,7 +12,7 @@ int mtx_fd_alloc(struct task_struct *t, struct kmutex *m){
 	}
 
 
-	for(md = 0; md<MTX_MAX_FD, md++){
+	for(md = 0; md<MTX_MAX_FD; md++){
 		if(!t->mtx_files->slots[md]){
 			t->mtx_files->slots[md] = m;
 			return md;
@@ -34,6 +34,6 @@ struct kmutex *mtx_fd_get(struct task_struct *t, int md){
 struct kmutex *mtx_fd_release(struct task_struct *t, int md){
 	struct kmutex *m = mtx_fd_get(t, md);
 	if(m)
-		t->mtx_files_slots[md] = NULL;
+		t->mtx_files->slots[md] = NULL;
 	return m;
 }

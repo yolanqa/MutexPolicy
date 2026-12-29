@@ -1443,6 +1443,8 @@ deps_kernel/mtx/mtx_syscalls.o := \
   include/linux/lsm/apparmor.h \
     $(wildcard include/config/SECURITY_APPARMOR) \
   include/linux/lsm/bpf.h \
+  kernel/mtx/mtx_internal.h \
+  include/uapi/linux/mtx.h \
 
 kernel/mtx/mtx_syscalls.o: $(deps_kernel/mtx/mtx_syscalls.o)
 

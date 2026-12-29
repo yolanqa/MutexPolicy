@@ -1,7 +1,7 @@
 From 7cc69b7d53e06ebd6203994d35a80a2ed9ac160f Mon Sep 17 00:00:00 2001
 From: Yolanda-Gabriela Stefanescu <yolanda.stefanescu@yahoo.com>
 Date: Tue, 29 Dec 2026 22:01:58 +0200
-Subject: [PATCH 4/4] mtx: add core logic and daemon support
+Subject: [PATCH 4/5] mtx: add core logic and daemon support
 
 ---
  kernel/mtx/mtx_core.c     | 53 ++++++++++++++++++++++--

@@ -1,7 +1,7 @@
 From b951f6b83ffd05c21b9688f5d2723c8760d5501a Mon Sep 17 00:00:00 2001
 From: Yolanda-Gabriela Stefanescu <yolanda.stefanescu@yahoo.com>
 Date: Sat, 26 Dec 2026 23:00:53 +0200
-Subject: [PATCH 2/4] mtx: add uapi header, internal structures and descriptor
+Subject: [PATCH 2/5] mtx: add uapi header, internal structures and descriptor
  table
 
 ---
